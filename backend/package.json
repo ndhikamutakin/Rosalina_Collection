@@ -20,13 +20,8 @@
     "exceljs": "^3.4.0",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
-<<<<<<< HEAD
     "pdfkit": "^0.20.2",
     "pg": "^8.23.1"
-=======
-    "package.json": "^0.0.0",
-    "pdfkit": "^0.20.2"
->>>>>>> 884ce0720f0b6d451098b91c939cf7d5c3a089d8
   },
   "devDependencies": {
     "nodemon": "^1.0.2"
