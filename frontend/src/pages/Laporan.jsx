@@ -4,37 +4,54 @@ import { useToast } from '../context/ToastContext';
 import { Empty, Loading, LoadError, PageHeader, StatusBadge } from '../components/ui';
 import { angka, hariIni, tgl } from '../utils/format';
 
-// Sequence Lihat Laporan Produksi : GET /laporan/produksi?periode=&tanggal=
-// Sequence Unduh Laporan Produksi : GET /laporan/produksi/unduh?format=pdf|xlsx&periode=&tanggal=
+// Sequence Lihat Laporan Produksi : GET /laporan/produksi?mulai=&selesai=
+// Sequence Unduh Laporan Produksi : GET /laporan/produksi/unduh?format=pdf|xlsx&mulai=&selesai=
+// DF-07: tanggal awal dan tanggal akhir dipisah, data baru dimuat setelah tombol "Terapkan Filter" ditekan.
 export default function Laporan() {
   const toast = useToast();
-  const [periode, setPeriode] = useState('harian');
-  const [tanggal, setTanggal] = useState(hariIni());
+  const [awal, setAwal] = useState(hariIni());   // isi kolom (belum diterapkan)
+  const [akhir, setAkhir] = useState(hariIni());
+  const [filter, setFilter] = useState({ mulai: hariIni(), selesai: hariIni() }); // filter yang sedang diterapkan
+  const [pesan, setPesan] = useState('');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [unduhan, setUnduhan] = useState('');
 
   useEffect(() => {
-    if (!tanggal) return undefined;
     let alive = true;
     setLoading(true);
     setError('');
-    api.get('/laporan/produksi', { periode, tanggal })
+    api.get('/laporan/produksi', { mulai: filter.mulai, selesai: filter.selesai })
       .then((d) => alive && setData(d))
       .catch((e) => alive && setError(e.message))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
-  }, [periode, tanggal]);
+  }, [filter]);
+
+  const terapkan = () => {
+    if (!awal || !akhir) {
+      setPesan('Tanggal awal dan tanggal akhir wajib diisi.');
+      return;
+    }
+    if (akhir < awal) { // format YYYY-MM-DD bisa dibandingkan langsung sebagai teks
+      setPesan('Tanggal akhir tidak boleh sebelum tanggal awal.');
+      return;
+    }
+    setPesan('');
+    setFilter({ mulai: awal, selesai: akhir });
+  };
 
   const unduh = async (format) => {
     setUnduhan(format);
     try {
-      const { blob, filename } = await api.download('/laporan/produksi/unduh', { format, periode, tanggal });
+      const { blob, filename } = await api.download('/laporan/produksi/unduh', {
+        format, mulai: filter.mulai, selesai: filter.selesai,
+      });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = filename || `laporan-produksi-${periode}-${tanggal}.${format}`;
+      a.download = filename || `laporan-produksi-${filter.mulai}-sd-${filter.selesai}.${format}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -50,23 +67,25 @@ export default function Laporan() {
   return (
     <>
       <PageHeader title="Laporan Produksi" subtitle="Rekap total produksi, produk selesai (lolos QC), dan gagal QC">
-        <button className="btn ghost" disabled={!!unduhan || !tanggal} onClick={() => unduh('pdf')}>{unduhan === 'pdf' ? 'Mengunduh...' : 'Unduh PDF'}</button>
-        <button className="btn primary" disabled={!!unduhan || !tanggal} onClick={() => unduh('xlsx')}>{unduhan === 'xlsx' ? 'Mengunduh...' : 'Unduh Excel'}</button>
+        <button className="btn ghost" disabled={!!unduhan} onClick={() => unduh('pdf')}>{unduhan === 'pdf' ? 'Mengunduh...' : 'Unduh PDF'}</button>
+        <button className="btn primary" disabled={!!unduhan} onClick={() => unduh('xlsx')}>{unduhan === 'xlsx' ? 'Mengunduh...' : 'Unduh Excel'}</button>
       </PageHeader>
 
       <div className="card filter-bar">
         <div className="field">
-          <label>Periode</label>
-          <select value={periode} onChange={(e) => setPeriode(e.target.value)}>
-            <option value="harian">Harian</option>
-            <option value="mingguan">Mingguan (Senin - Minggu)</option>
-          </select>
+          <label htmlFor="tanggal_awal">Tanggal Awal</label>
+          <input id="tanggal_awal" type="date" value={awal} onChange={(e) => setAwal(e.target.value)} />
         </div>
         <div className="field">
-          <label>Tanggal</label>
-          <input type="date" value={tanggal} onChange={(e) => setTanggal(e.target.value)} />
+          <label htmlFor="tanggal_akhir">Tanggal Akhir</label>
+          <input id="tanggal_akhir" type="date" value={akhir} onChange={(e) => setAkhir(e.target.value)} />
         </div>
-        {data && <div className="range muted">Rentang: <strong>{tgl(data.mulai)}</strong> s.d. <strong>{tgl(data.selesai)}</strong></div>}
+        <div className="field">
+          <label>&nbsp;</label>
+          <button type="button" className="btn primary" onClick={terapkan} disabled={loading}>Terapkan Filter</button>
+        </div>
+        {pesan && <small style={{ color: '#c0392b' }}>{pesan}</small>}
+        {data && !pesan && <div className="range muted">Rentang: <strong>{tgl(data.mulai)}</strong> s.d. <strong>{tgl(data.selesai)}</strong></div>}
       </div>
 
       {loading ? <Loading /> : error ? <LoadError message={error} /> : data && (

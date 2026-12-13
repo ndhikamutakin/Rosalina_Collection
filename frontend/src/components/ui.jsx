@@ -27,11 +27,13 @@ export const StatusBadge = ({ status }) => (
   <span className={`badge ${status === 'selesai' ? 'ok' : 'warn'}`}>{status}</span>
 );
 
+// DF-05: teks menampilkan persentase riil (bisa lebih dari 100%), hanya lebar batang yang dibatasi 100%
 export function Bar({ value = 0, max = 0, tone = '' }) {
-  const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
+  const pct = max > 0 ? Math.round((value / max) * 100) : 0;
+  const lebar = Math.min(100, pct);
   return (
     <div className="bar-cell">
-      <div className="bar"><span className={tone} style={{ width: `${pct}%` }} /></div>
+      <div className="bar"><span className={tone} style={{ width: `${lebar}%` }} /></div>
       <small>{value} ({pct}%)</small>
     </div>
   );
