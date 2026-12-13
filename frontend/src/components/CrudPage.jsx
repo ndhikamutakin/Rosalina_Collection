@@ -198,7 +198,7 @@ export default function CrudPage({ title, subtitle, endpoint, idKey, label, colu
                 <div className={`field ${f.full ? 'full' : ''}`} key={f.name}>
                   <label htmlFor={f.name}>{f.label}{f.required && <span className="req"> *</span>}</label>
                   {f.type === 'textarea' ? (
-                    <textarea id={f.name} rows={3} value={form[f.name]} onChange={(e) => setField(f, e.target.value)} />
+                    <textarea id={f.name} rows={3} maxLength={f.maxLength} value={form[f.name]} onChange={(e) => setField(f, e.target.value)} />
                   ) : f.type === 'select' ? (
                     <select id={f.name} value={form[f.name]} required={f.required} onChange={(e) => setField(f, e.target.value)}>
                       <option value="">{f.placeholder || 'Pilih...'}</option>
@@ -209,6 +209,7 @@ export default function CrudPage({ title, subtitle, endpoint, idKey, label, colu
                       id={f.name}
                       type={f.type || 'text'}
                       min={f.min}
+                      maxLength={f.maxLength}
                       value={form[f.name]}
                       required={f.required}
                       onChange={(e) => setField(f, e.target.value)}

@@ -18,7 +18,15 @@ const opsiWO = {
 // ---- Hasil Potong: /hasil-potong ----
 const potongCols = [kolomWO, { header: 'Jumlah Potong', key: 'jumlah' }, kolomTanggal];
 const potongFields = [
-  { name: 'id_wo', label: 'Work order', type: 'select', options: opsiWO, required: true, full: true },
+  {
+    name: 'id_wo', label: 'Work order', type: 'select', required: true, full: true,
+    options: {
+      ...opsiWO,
+      // DF-09: WO selesai disembunyikan, kecuali WO milik data yang sedang diubah
+      filter: (w, form) =>
+        String(w.status).toLowerCase() !== 'selesai' || String(w.id_wo) === String(form.id_wo),
+    },
+  },
   { name: 'jumlah', label: 'Jumlah hasil potong', type: 'number', min: 1, required: true },
   { name: 'tanggal', label: 'Tanggal', type: 'date', required: true },
 ];

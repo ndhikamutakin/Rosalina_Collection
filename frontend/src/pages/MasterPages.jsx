@@ -6,7 +6,7 @@ const modelCols = [
   { header: 'Deskripsi', key: 'deskripsi' },
 ];
 const modelFields = [
-  { name: 'nama_model', label: 'Nama model', required: true, full: true },
+  { name: 'nama_model', label: 'Nama model', required: true, full: true, maxLength: 100 },
   { name: 'deskripsi', label: 'Deskripsi', type: 'textarea', full: true },
 ];
 export const ModelProduksi = () => (
