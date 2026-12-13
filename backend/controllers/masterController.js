@@ -6,7 +6,7 @@ const modelProduksi = makeCrud({
   idCol: 'id_model',
   label: 'Model produksi',
   rules: {
-    nama_model: { label: 'Nama model', required: true, type: 'string' },
+    nama_model: { label: 'Nama model', required: true, type: 'string', max: 100 },
     deskripsi: { label: 'Deskripsi', type: 'string' },
   },
 });
