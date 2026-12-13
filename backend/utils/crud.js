@@ -5,12 +5,27 @@ const { handleDbError } = require('./dbError');
 
 /**
  * Pabrik controller CRUD untuk satu tabel.
- * opts: { table, idCol, label, rules, orderBy, select, beforeSave }
+ * opts: { table, idCol, label, rules, orderBy, select, beforeSave, beforeDelete, afterChange }
+ *   beforeSave(clean, id)        -> pesan error (string) atau null, dipanggil sebelum simpan
+ *   beforeDelete(id)             -> pesan error (string) atau null, dipanggil sebelum hapus
+ *   afterChange({ before, after }) -> dipanggil setelah tambah / ubah / hapus berhasil
  */
-function makeCrud({ table, idCol, label, rules, orderBy, select = '*', beforeSave }) {
+function makeCrud({
+  table, idCol, label, rules, orderBy, select = '*', beforeSave, beforeDelete, afterChange,
+}) {
   const parseId = (req) => {
     const id = Number(req.params.id);
     return Number.isInteger(id) && id > 0 ? id : null;
+  };
+
+  // Kegagalan hook tidak boleh menggagalkan respons yang sudah berhasil
+  const jalankanAfter = async (perubahan) => {
+    if (!afterChange) return;
+    try {
+      await afterChange(perubahan);
+    } catch (err) {
+      console.error(`[${table}] afterChange gagal:`, err.message);
+    }
   };
 
   return {
@@ -43,6 +58,7 @@ function makeCrud({ table, idCol, label, rules, orderBy, select = '*', beforeSav
       }
       const { data, error } = await supabase.from(table).insert(clean).select().single();
       if (error) return handleDbError(res, error, `menyimpan ${label}`);
+      await jalankanAfter({ before: null, after: data });
       return created(res, data, `${label} berhasil ditambahkan`);
     },
 
@@ -57,9 +73,17 @@ function makeCrud({ table, idCol, label, rules, orderBy, select = '*', beforeSav
         const msg = await beforeSave(clean, id);
         if (msg) return fail(res, msg, 400);
       }
+
+      let before = null;
+      if (afterChange) {
+        const lama = await supabase.from(table).select('*').eq(idCol, id).maybeSingle();
+        before = lama.data || null;
+      }
+
       const { data, error } = await supabase.from(table).update(clean).eq(idCol, id).select();
       if (error) return handleDbError(res, error, `memperbarui ${label}`);
       if (!data || data.length === 0) return fail(res, `${label} tidak ditemukan`, 404);
+      await jalankanAfter({ before, after: data[0] });
       return ok(res, data[0], `${label} berhasil diperbarui`);
     },
 
@@ -67,9 +91,14 @@ function makeCrud({ table, idCol, label, rules, orderBy, select = '*', beforeSav
     async remove(req, res) {
       const id = parseId(req);
       if (!id) return fail(res, 'ID tidak valid', 400);
+      if (beforeDelete) {
+        const msg = await beforeDelete(id);
+        if (msg) return fail(res, msg, 400);
+      }
       const { data, error } = await supabase.from(table).delete().eq(idCol, id).select();
       if (error) return handleDbError(res, error, `menghapus ${label}`);
       if (!data || data.length === 0) return fail(res, `${label} tidak ditemukan`, 404);
+      await jalankanAfter({ before: data[0], after: null });
       return ok(res, data[0], `${label} berhasil dihapus`);
     },
   };

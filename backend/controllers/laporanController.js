@@ -27,19 +27,27 @@ function hitungRentang(periode, tanggal) {
   return { mulai, selesai: addHari(mulai, 6) };
 }
 
-// Validasi parameter ?periode=harian|mingguan&tanggal=YYYY-MM-DD (pilih_periode)
+// Validasi parameter laporan.
+// DF-07: ?mulai=YYYY-MM-DD&selesai=YYYY-MM-DD (rentang bebas, tanggal akhir tidak boleh sebelum tanggal awal).
+// Tetap mendukung cara lama ?periode=harian|mingguan&tanggal=YYYY-MM-DD.
 function bacaParameter(query) {
+  if (query.mulai !== undefined || query.selesai !== undefined) {
+    const { mulai, selesai } = query;
+    if (!mulai || !selesai) return { error: 'Tanggal awal dan tanggal akhir wajib diisi' };
+    if (!isDate(mulai) || !isDate(selesai)) return { error: 'Tanggal harus berformat YYYY-MM-DD' };
+    if (selesai < mulai) return { error: 'Tanggal akhir tidak boleh sebelum tanggal awal' };
+    return { periode: 'kustom', mulai, selesai };
+  }
+
   const periode = query.periode || 'harian';
   const tanggal = query.tanggal || hariIni();
   if (!PERIODE.includes(periode)) return { error: 'Periode harus harian atau mingguan' };
   if (!isDate(tanggal)) return { error: 'Tanggal harus berformat YYYY-MM-DD' };
-  return { periode, tanggal };
+  return { periode, ...hitungRentang(periode, tanggal) };
 }
 
-// ambil_laporan(): total produksi, produk selesai, dan gagal QC pada periode
-async function buatLaporan(periode, tanggal) {
-  const { mulai, selesai } = hitungRentang(periode, tanggal);
-
+// ambil_laporan(): total produksi, produk selesai, dan gagal QC pada rentang tanggal
+async function buatLaporan({ periode, mulai, selesai }) {
   const [wo, qc] = await Promise.all([
     supabase
       .from('work_order')
@@ -72,20 +80,22 @@ async function tampilkan(req, res) {
   const param = bacaParameter(req.query);
   if (param.error) return fail(res, param.error, 400);
 
-  const { laporan, error } = await buatLaporan(param.periode, param.tanggal);
+  const { laporan, error } = await buatLaporan(param);
   if (error) return handleDbError(res, error, 'mengambil laporan produksi');
   return ok(res, laporan, 'Laporan produksi berhasil diambil');
 }
 
+const namaFile = (l, ekstensi) => `laporan-produksi-${l.mulai}-sd-${l.selesai}.${ekstensi}`;
+
 function kirimPdf(res, l) {
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="laporan-produksi-${l.periode}-${l.mulai}.pdf"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${namaFile(l, 'pdf')}"`);
   doc.pipe(res);
 
   doc.fontSize(16).text('Laporan Produksi - Rosalina Collection', { align: 'center' });
   doc.moveDown(0.5);
-  doc.fontSize(10).text(`Periode ${l.periode}: ${l.mulai} s.d. ${l.selesai}`, { align: 'center' });
+  doc.fontSize(10).text(`Periode: ${l.mulai} s.d. ${l.selesai}`, { align: 'center' });
   doc.moveDown();
   doc.fontSize(11)
     .text(`Total produksi : ${l.total_produksi}`)
@@ -124,7 +134,7 @@ async function kirimExcel(res, l) {
   const ws = wb.addWorksheet('Laporan Produksi');
 
   ws.addRow(['Laporan Produksi - Rosalina Collection']).font = { bold: true, size: 14 };
-  ws.addRow([`Periode ${l.periode}`, `${l.mulai} s.d. ${l.selesai}`]);
+  ws.addRow(['Periode', `${l.mulai} s.d. ${l.selesai}`]);
   ws.addRow([]);
   ws.addRow(['Total produksi', l.total_produksi]);
   ws.addRow(['Produk selesai (lolos QC)', l.produk_selesai]);
@@ -138,7 +148,7 @@ async function kirimExcel(res, l) {
   ws.columns.forEach((c) => { c.width = 22; });
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', `attachment; filename="laporan-produksi-${l.periode}-${l.mulai}.xlsx"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${namaFile(l, 'xlsx')}"`);
   await wb.xlsx.write(res);
   res.end();
 }
@@ -151,7 +161,7 @@ async function unduh(req, res) {
   const format = req.query.format || 'pdf';
   if (!['pdf', 'xlsx'].includes(format)) return fail(res, 'Format harus pdf atau xlsx', 400);
 
-  const { laporan, error } = await buatLaporan(param.periode, param.tanggal);
+  const { laporan, error } = await buatLaporan(param);
   if (error) return handleDbError(res, error, 'mengambil laporan produksi');
 
   if (format === 'pdf') return kirimPdf(res, laporan);
