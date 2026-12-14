@@ -11,7 +11,7 @@ const itemKosong = () => ({ jenis_bahan: 'kain', id: '', jumlah: '', harga_satua
 // Pembelian bahan:
 //  Lihat + Hitung Total -> GET /pembelian-bahan & GET /pembelian-bahan/total (filter tanggal)
 //  Tambah  -> POST (stok kain / bahan otomatis bertambah, total dihitung dari item)
-//  Update  -> PUT  (hanya tanggal, keterangan, dan total biaya bila tanpa rincian)
+//  Update  -> PUT  (DF-17: rincian item bisa diubah, total dihitung ulang, stok disesuaikan otomatis)
 //  Hapus   -> DELETE (stok dikembalikan; ditolak bila stok sudah terpakai)
 export default function Pembelian() {
   const { isAdmin } = useAuth();
@@ -74,6 +74,13 @@ export default function Pembelian() {
 
   const openEdit = (row) => {
     setForm({ tanggal: String(row.tanggal).slice(0, 10), keterangan: row.keterangan || '', total_biaya: row.total_biaya });
+    // DF-17: rincian lama dimuat ke form supaya bisa diubah
+    setItems((row.items || []).map((it) => ({
+      jenis_bahan: it.jenis_bahan,
+      id: String(it.jenis_bahan === 'kain' ? it.id_kain : it.id_bahan),
+      jumlah: String(it.jumlah),
+      harga_satuan: String(it.harga_satuan),
+    })));
     setFormError(null);
     setModal({ mode: 'edit', row });
   };
@@ -83,6 +90,13 @@ export default function Pembelian() {
   const setItem = (i, patch) => setItems((l) => l.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
   const totalRincian = items.reduce((t, it) => t + (Number(it.jumlah) || 0) * (Number(it.harga_satuan) || 0), 0);
 
+  const bentukItems = () => items.map((it) => ({
+    jenis_bahan: it.jenis_bahan,
+    [it.jenis_bahan === 'kain' ? 'id_kain' : 'id_bahan']: it.id ? Number(it.id) : undefined,
+    jumlah: Number(it.jumlah),
+    harga_satuan: Number(it.harga_satuan),
+  }));
+
   const save = async () => {
     setSaving(true);
     try {
@@ -90,22 +104,15 @@ export default function Pembelian() {
         const adaRincian = modal.row.items?.length > 0;
         const body = { tanggal: form.tanggal };
         if (form.keterangan.trim()) body.keterangan = form.keterangan.trim();
-        if (!adaRincian && form.total_biaya !== '') body.total_biaya = Number(form.total_biaya);
+        if (adaRincian) body.items = bentukItems();
+        else if (form.total_biaya !== '') body.total_biaya = Number(form.total_biaya);
         await api.put(`/pembelian-bahan/${modal.row.id_pembelian}`, body);
         toast('Pembelian bahan berhasil diperbarui');
       } else {
         const body = { tanggal: form.tanggal };
         if (form.keterangan.trim()) body.keterangan = form.keterangan.trim();
-        if (pakaiRincian) {
-          body.items = items.map((it) => ({
-            jenis_bahan: it.jenis_bahan,
-            [it.jenis_bahan === 'kain' ? 'id_kain' : 'id_bahan']: it.id ? Number(it.id) : undefined,
-            jumlah: Number(it.jumlah),
-            harga_satuan: Number(it.harga_satuan),
-          }));
-        } else {
-          body.total_biaya = Number(form.total_biaya);
-        }
+        if (pakaiRincian) body.items = bentukItems();
+        else body.total_biaya = Number(form.total_biaya);
         await api.post('/pembelian-bahan', body);
         toast('Pembelian bahan berhasil ditambahkan, stok diperbarui');
       }
@@ -141,6 +148,7 @@ export default function Pembelian() {
   };
 
   const editAdaRincian = modal?.mode === 'edit' && modal.row.items?.length > 0;
+  const tampilRincian = modal?.mode === 'create' ? pakaiRincian : editAdaRincian;
 
   return (
     <>
@@ -226,57 +234,46 @@ export default function Pembelian() {
             </div>
 
             {modal.mode === 'create' && (
-              <>
-                <label className="check">
-                  <input type="checkbox" checked={pakaiRincian} onChange={(e) => setPakaiRincian(e.target.checked)} />
-                  Isi rincian item (stok otomatis bertambah, total dihitung otomatis)
-                </label>
-
-                {pakaiRincian ? (
-                  <div className="items">
-                    {items.map((it, i) => (
-                      <div className="item-row" key={i}>
-                        <select value={it.jenis_bahan} onChange={(e) => setItem(i, { jenis_bahan: e.target.value, id: '' })}>
-                          <option value="kain">Kain</option>
-                          <option value="bahan_pendukung">Bahan pendukung</option>
-                        </select>
-                        <select value={it.id} required onChange={(e) => setItem(i, { id: e.target.value })}>
-                          <option value="">Pilih...</option>
-                          {it.jenis_bahan === 'kain'
-                            ? kain.map((k) => <option key={k.id_kain} value={k.id_kain}>{k.nama_kain}</option>)
-                            : bahan.map((b) => <option key={b.id_bahan} value={b.id_bahan}>{b.nama_bahan}</option>)}
-                        </select>
-                        <input type="number" min="1" placeholder="Jumlah" required value={it.jumlah} onChange={(e) => setItem(i, { jumlah: e.target.value })} />
-                        <input type="number" min="0" placeholder="Harga satuan" required value={it.harga_satuan} onChange={(e) => setItem(i, { harga_satuan: e.target.value })} />
-                        <span className="subtotal">{rupiah((Number(it.jumlah) || 0) * (Number(it.harga_satuan) || 0))}</span>
-                        <button type="button" className="icon-btn" disabled={items.length === 1} onClick={() => setItems((l) => l.filter((_, idx) => idx !== i))} aria-label="Hapus item">x</button>
-                      </div>
-                    ))}
-                    <div className="items-foot">
-                      <button type="button" className="btn ghost sm" onClick={() => setItems((l) => [...l, itemKosong()])}>+ Tambah item</button>
-                      <strong>Total: {rupiah(totalRincian)}</strong>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="field">
-                    <label>Total biaya <span className="req">*</span></label>
-                    <input type="number" min="0" required value={form.total_biaya} onChange={(e) => setForm({ ...form, total_biaya: e.target.value })} />
-                  </div>
-                )}
-              </>
+              <label className="check">
+                <input type="checkbox" checked={pakaiRincian} onChange={(e) => setPakaiRincian(e.target.checked)} />
+                Isi rincian item (stok otomatis bertambah, total dihitung otomatis)
+              </label>
             )}
 
-            {modal.mode === 'edit' && (editAdaRincian ? (
-              <div className="alert info">
-                Total biaya ({rupiah(modal.row.total_biaya)}) dihitung dari rincian item dan tidak dapat diubah langsung.
-                Untuk mengubah rincian, hapus pembelian ini lalu buat ulang agar stok tetap konsisten.
+            {tampilRincian ? (
+              <div className="items">
+                {items.map((it, i) => (
+                  <div className="item-row" key={i}>
+                    <select value={it.jenis_bahan} onChange={(e) => setItem(i, { jenis_bahan: e.target.value, id: '' })}>
+                      <option value="kain">Kain</option>
+                      <option value="bahan_pendukung">Bahan pendukung</option>
+                    </select>
+                    <select value={it.id} required onChange={(e) => setItem(i, { id: e.target.value })}>
+                      <option value="">Pilih...</option>
+                      {it.jenis_bahan === 'kain'
+                        ? kain.map((k) => <option key={k.id_kain} value={k.id_kain}>{k.nama_kain}</option>)
+                        : bahan.map((b) => <option key={b.id_bahan} value={b.id_bahan}>{b.nama_bahan}</option>)}
+                    </select>
+                    <input type="number" min="1" placeholder="Jumlah" required value={it.jumlah} onChange={(e) => setItem(i, { jumlah: e.target.value })} />
+                    <input type="number" min="0" placeholder="Harga satuan" required value={it.harga_satuan} onChange={(e) => setItem(i, { harga_satuan: e.target.value })} />
+                    <span className="subtotal">{rupiah((Number(it.jumlah) || 0) * (Number(it.harga_satuan) || 0))}</span>
+                    <button type="button" className="icon-btn" disabled={items.length === 1} onClick={() => setItems((l) => l.filter((_, idx) => idx !== i))} aria-label="Hapus item">x</button>
+                  </div>
+                ))}
+                <div className="items-foot">
+                  <button type="button" className="btn ghost sm" onClick={() => setItems((l) => [...l, itemKosong()])}>+ Tambah item</button>
+                  <strong>Total: {rupiah(totalRincian)}</strong>
+                </div>
+                {modal.mode === 'edit' && (
+                  <small className="muted">Total biaya dihitung ulang otomatis dan stok disesuaikan dengan selisih jumlah.</small>
+                )}
               </div>
             ) : (
               <div className="field">
-                <label>Total biaya</label>
-                <input type="number" min="0" value={form.total_biaya} onChange={(e) => setForm({ ...form, total_biaya: e.target.value })} />
+                <label>Total biaya{modal.mode === 'create' && <span className="req"> *</span>}</label>
+                <input type="number" min="0" required={modal.mode === 'create'} value={form.total_biaya} onChange={(e) => setForm({ ...form, total_biaya: e.target.value })} />
               </div>
-            ))}
+            )}
 
             <div className="modal-actions">
               <button type="button" className="btn ghost" onClick={closeModal} disabled={saving}>Batal</button>
@@ -287,7 +284,13 @@ export default function Pembelian() {
       )}
 
       {confirm?.type === 'update' && (
-        <Confirm title="Konfirmasi ubah pembelian" message="Simpan perubahan pada pembelian bahan ini?" confirmText="Ya, simpan" busy={saving} onConfirm={save} onCancel={() => setConfirm(null)} />
+        <Confirm
+          title="Konfirmasi ubah pembelian"
+          message={editAdaRincian
+            ? 'Simpan perubahan? Total biaya dihitung ulang dan stok bahan disesuaikan otomatis.'
+            : 'Simpan perubahan pada pembelian bahan ini?'}
+          confirmText="Ya, simpan" busy={saving} onConfirm={save} onCancel={() => setConfirm(null)}
+        />
       )}
       {confirm?.type === 'delete' && (
         <Confirm
