@@ -2,9 +2,11 @@ const supabase = require('../config/supabase');
 const { ok, created, fail } = require('../utils/response');
 const { validate } = require('../utils/validate');
 const { handleDbError } = require('../utils/dbError');
+const { applyStock, rollbackStock } = require('../utils/stok');
 
 const SELECT =
-  '*, model:model_produksi(id_model, nama_model), tim:tim_produksi(id_karyawan, nama_karyawan, jenis_tim)';
+  '*, model:model_produksi(id_model, nama_model), tim:tim_produksi(id_karyawan, nama_karyawan, jenis_tim),'
+  + ' pemakaian:pemakaian_bahan(id_pemakaian, jenis_bahan, jumlah, kain(nama_kain), bahan_pendukung(nama_bahan))';
 
 const createRules = {
   tanggal: { label: 'Tanggal', type: 'date' },
@@ -13,9 +15,68 @@ const createRules = {
   id_tim: { label: 'Tim produksi', type: 'int', min: 1 },
 };
 
-// Owner membuat work order (BuatWorkOrder)
+const bahanRules = {
+  jenis_bahan: { label: 'Jenis bahan', required: true, type: 'enum', values: ['kain', 'bahan_pendukung'] },
+  id_kain: { label: 'Kain', type: 'int', min: 1 },
+  id_bahan: { label: 'Bahan pendukung', type: 'int', min: 1 },
+  jumlah: { label: 'Jumlah bahan', required: true, type: 'int', min: 1 },
+};
+
+// Bahan yang dipakai (opsional). Baris dengan bahan yang sama digabung.
+function bacaBahan(raw, errors) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) { errors.push('Daftar bahan tidak valid'); return []; }
+
+  const gabung = new Map();
+  raw.forEach((row, i) => {
+    const r = validate(row, bahanRules);
+    r.errors.forEach((e) => errors.push(`Bahan ${i + 1}: ${e}`));
+    if (r.errors.length) return;
+    const it = { ...r.clean };
+    if (it.jenis_bahan === 'kain') {
+      if (!it.id_kain) { errors.push(`Bahan ${i + 1}: Kain wajib dipilih`); return; }
+      delete it.id_bahan;
+    } else {
+      if (!it.id_bahan) { errors.push(`Bahan ${i + 1}: Bahan pendukung wajib dipilih`); return; }
+      delete it.id_kain;
+    }
+    const kunci = `${it.jenis_bahan}:${it.id_kain || it.id_bahan}`;
+    if (gabung.has(kunci)) gabung.get(kunci).jumlah += it.jumlah;
+    else gabung.set(kunci, it);
+  });
+  return [...gabung.values()];
+}
+
+// Pastikan bahan ada dan stoknya cukup sebelum work order disimpan
+async function cekStok(bahan) {
+  const perJenis = {
+    kain: { tabel: 'kain', idCol: 'id_kain', namaCol: 'nama_kain', label: 'Kain' },
+    bahan_pendukung: { tabel: 'bahan_pendukung', idCol: 'id_bahan', namaCol: 'nama_bahan', label: 'Bahan pendukung' },
+  };
+  for (const jenis of Object.keys(perJenis)) {
+    const cfg = perJenis[jenis];
+    const dipakai = bahan.filter((b) => b.jenis_bahan === jenis);
+    if (dipakai.length === 0) continue;
+
+    const { data, error } = await supabase
+      .from(cfg.tabel).select(`${cfg.idCol}, ${cfg.namaCol}, stok`).in(cfg.idCol, dipakai.map((b) => b[cfg.idCol]));
+    if (error) return { pesan: 'Gagal memeriksa stok bahan', error };
+
+    for (const b of dipakai) {
+      const baris = (data || []).find((d) => d[cfg.idCol] === b[cfg.idCol]);
+      if (!baris) return { pesan: `${cfg.label} tidak ditemukan` };
+      if (b.jumlah > baris.stok) {
+        return { pesan: `Stok ${baris[cfg.namaCol]} tidak cukup (tersedia ${baris.stok}, dipakai ${b.jumlah})` };
+      }
+    }
+  }
+  return null;
+}
+
+// Owner membuat work order (BuatWorkOrder); bahan yang dipakai langsung mengurangi stok
 async function create(req, res) {
   const { errors, clean } = validate(req.body, createRules);
+  const bahan = bacaBahan(req.body && req.body.bahan, errors);
   if (errors.length) return fail(res, 'Input tidak valid', 400, errors);
 
   const { data: model, error: errModel } = await supabase
@@ -30,13 +91,42 @@ async function create(req, res) {
     if (!tim) return fail(res, 'Tim produksi tidak ditemukan', 400);
   }
 
-  const { data, error } = await supabase
+  const cek = await cekStok(bahan);
+  if (cek) return cek.error ? handleDbError(res, cek.error, 'memeriksa stok bahan') : fail(res, cek.pesan, 400);
+
+  const { data: wo, error } = await supabase
     .from('work_order')
     .insert({ ...clean, status: 'proses', dibuat_oleh: req.user.id })
     .select(SELECT)
     .single();
   if (error) return handleDbError(res, error, 'menyimpan work order');
-  return created(res, data, 'Work order berhasil dibuat');
+
+  if (bahan.length === 0) return created(res, wo, 'Work order berhasil dibuat');
+
+  const batalkanWo = async () => {
+    await supabase.from('pemakaian_bahan').delete().eq('id_wo', wo.id_wo);
+    await supabase.from('work_order').delete().eq('id_wo', wo.id_wo);
+  };
+
+  const { error: errPakai } = await supabase
+    .from('pemakaian_bahan').insert(bahan.map((b) => ({ ...b, id_wo: wo.id_wo })));
+  if (errPakai) {
+    await batalkanWo();
+    return handleDbError(res, errPakai, 'menyimpan pemakaian bahan');
+  }
+
+  const { error: errStok, applied } = await applyStock(bahan, -1);
+  if (errStok) {
+    await rollbackStock(applied, -1);
+    await batalkanWo();
+    if (errStok.code === '23514') return fail(res, 'Stok bahan tidak cukup', 409);
+    return handleDbError(res, errStok, 'mengurangi stok bahan');
+  }
+
+  const { data: lengkap, error: errAmbil } = await supabase
+    .from('work_order').select(SELECT).eq('id_wo', wo.id_wo).single();
+  if (errAmbil) return handleDbError(res, errAmbil, 'mengambil work order');
+  return created(res, lengkap, 'Work order berhasil dibuat, stok bahan berkurang');
 }
 
 async function list(req, res) {
