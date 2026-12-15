@@ -6,7 +6,10 @@ import { Confirm, Modal } from '../components/Modal';
 import { Empty, FormErrors, Loading, LoadError, PageHeader, StatusBadge } from '../components/ui';
 import { angka, hariIni, tgl } from '../utils/format';
 
-// Owner: BuatWorkOrder (POST /work-order). Owner & Admin: lihat daftar dan ubah status
+const bahanKosong = () => ({ jenis_bahan: 'kain', id: '', jumlah: '' });
+
+// Owner: BuatWorkOrder (POST /work-order), termasuk bahan yang dipakai (stok berkurang otomatis).
+// Owner & Admin: lihat daftar dan ubah status
 // (MulaiProduksi / SelesaiProduksi -> PATCH /work-order/:id/status).
 export default function WorkOrder() {
   const { isOwner } = useAuth();
@@ -20,9 +23,13 @@ export default function WorkOrder() {
   const [modal, setModal] = useState(false);
   const [form, setForm] = useState({});
   const [formError, setFormError] = useState(null);
-  const [pesanJumlah, setPesanJumlah] = useState(''); // BARU: pesan validasi jumlah produksi
+  const [pesanJumlah, setPesanJumlah] = useState(''); // pesan validasi jumlah produksi
   const [models, setModels] = useState([]);
   const [tims, setTims] = useState([]);
+  const [kainList, setKainList] = useState([]);       // stok kain (untuk bahan yang dipakai)
+  const [bahanList, setBahanList] = useState([]);     // stok bahan pendukung
+  const [bahanRows, setBahanRows] = useState([]);     // bahan yang dipakai pada work order ini
+  const [pesanBahan, setPesanBahan] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(null); // { row, next }
 
@@ -43,33 +50,76 @@ export default function WorkOrder() {
   const openCreate = async () => {
     setForm({ tanggal: hariIni(), jumlah_produksi: '', id_model: '', id_tim: '' });
     setFormError(null);
-    setPesanJumlah(''); // BARU: bersihkan pesan saat form dibuka
+    setPesanJumlah('');
+    setPesanBahan('');
+    setBahanRows([]);
     setModal(true);
     try {
-      const [m, t] = await Promise.all([api.get('/model-produksi'), api.get('/tim-produksi')]);
+      const [m, t, k, b] = await Promise.all([
+        api.get('/model-produksi'), api.get('/tim-produksi'), api.get('/kain'), api.get('/bahan-pendukung'),
+      ]);
       setModels(m);
       setTims(t);
+      setKainList(k);
+      setBahanList(b);
     } catch (e) {
       setFormError(e);
     }
   };
 
+  // Data bahan (nama + stok) untuk satu baris pemakaian
+  const infoBahan = (r) => {
+    if (!r.id) return null;
+    if (r.jenis_bahan === 'kain') {
+      const k = kainList.find((x) => String(x.id_kain) === String(r.id));
+      return k ? { nama: k.nama_kain, stok: Number(k.stok) || 0 } : null;
+    }
+    const b = bahanList.find((x) => String(x.id_bahan) === String(r.id));
+    return b ? { nama: b.nama_bahan, stok: Number(b.stok) || 0 } : null;
+  };
+
+  const setBahan = (i, patch) => setBahanRows((l) => l.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
+
   const create = async (e) => {
     e.preventDefault();
 
-    // BARU: domain check, jumlah produksi minimal 1
+    // domain check, jumlah produksi minimal 1
     if (Number(form.jumlah_produksi) < 1) {
       setPesanJumlah('Jumlah produksi minimal 1.');
       return;
     }
+
+    // validasi bahan yang dipakai (baris yang sama sekali kosong diabaikan)
+    const dipakai = bahanRows.filter((r) => r.id !== '' || r.jumlah !== '');
+    const dihitung = {};
+    for (const r of dipakai) {
+      const info = infoBahan(r);
+      const n = Number(r.jumlah);
+      if (!info) { setPesanBahan('Pilih bahan pada setiap baris bahan yang dipakai.'); return; }
+      if (!Number.isInteger(n) || n < 1) { setPesanBahan(`Jumlah ${info.nama} harus berupa bilangan bulat minimal 1.`); return; }
+      const kunci = `${r.jenis_bahan}:${r.id}`;
+      dihitung[kunci] = (dihitung[kunci] || 0) + n;
+      if (dihitung[kunci] > info.stok) {
+        setPesanBahan(`Stok ${info.nama} tidak cukup (tersedia ${angka(info.stok)}).`);
+        return;
+      }
+    }
+    setPesanBahan('');
 
     setSaving(true);
     setFormError(null);
     try {
       const body = { tanggal: form.tanggal, jumlah_produksi: Number(form.jumlah_produksi), id_model: Number(form.id_model) };
       if (form.id_tim) body.id_tim = Number(form.id_tim);
+      if (dipakai.length) {
+        body.bahan = dipakai.map((r) => ({
+          jenis_bahan: r.jenis_bahan,
+          [r.jenis_bahan === 'kain' ? 'id_kain' : 'id_bahan']: Number(r.id),
+          jumlah: Number(r.jumlah),
+        }));
+      }
       await api.post('/work-order', body);
-      toast('Work order berhasil dibuat');
+      toast(dipakai.length ? 'Work order berhasil dibuat, stok bahan berkurang' : 'Work order berhasil dibuat');
       setModal(false);
       load();
     } catch (err) {
@@ -95,13 +145,15 @@ export default function WorkOrder() {
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
-  // BARU: data-type check, karakter non-angka ditolak dan muncul pesan singkat
+  // data-type check, karakter non-angka ditolak dan muncul pesan singkat
   const setJumlah = (e) => {
     const nilai = e.target.value;
     const bersih = nilai.replace(/\D/g, ''); // buang semua karakter non-angka
     setPesanJumlah(nilai !== bersih ? 'Jumlah produksi hanya boleh berisi angka.' : '');
     setForm((f) => ({ ...f, jumlah_produksi: bersih }));
   };
+
+  const namaPakai = (p) => (p.jenis_bahan === 'kain' ? p.kain?.nama_kain : p.bahan_pendukung?.nama_bahan) || '-';
 
   return (
     <>
@@ -122,7 +174,7 @@ export default function WorkOrder() {
             <div className="table-wrap">
               <table>
                 <thead>
-                  <tr><th>ID</th><th>Tanggal</th><th>Model</th><th>Tim</th><th className="right">Jumlah</th><th>Status</th><th className="right">Aksi</th></tr>
+                  <tr><th>ID</th><th>Tanggal</th><th>Model</th><th>Tim</th><th>Bahan Dipakai</th><th className="right">Jumlah</th><th>Status</th><th className="right">Aksi</th></tr>
                 </thead>
                 <tbody>
                   {rows.map((w) => (
@@ -131,6 +183,13 @@ export default function WorkOrder() {
                       <td>{tgl(w.tanggal)}</td>
                       <td>{w.model?.nama_model || '-'}</td>
                       <td>{w.tim ? `${w.tim.nama_karyawan} (${w.tim.jenis_tim})` : '-'}</td>
+                      <td>
+                        {w.pemakaian?.length ? (
+                          <ul className="mini-list">
+                            {w.pemakaian.map((p) => <li key={p.id_pemakaian}>{namaPakai(p)}: {angka(p.jumlah)}</li>)}
+                          </ul>
+                        ) : <span className="muted">-</span>}
+                      </td>
                       <td className="right">{angka(w.jumlah_produksi)}</td>
                       <td><StatusBadge status={w.status} /></td>
                       <td className="right nowrap">
@@ -147,7 +206,7 @@ export default function WorkOrder() {
       </div>
 
       {modal && (
-        <Modal title="Buat Work Order" onClose={() => !saving && setModal(false)}>
+        <Modal title="Buat Work Order" onClose={() => !saving && setModal(false)} wide>
           <form onSubmit={create}>
             <FormErrors error={formError} />
             <div className="form-grid">
@@ -157,7 +216,6 @@ export default function WorkOrder() {
               </div>
               <div className="field">
                 <label>Jumlah produksi <span className="req">*</span></label>
-                {/* DIUBAH: type="text" + inputMode numeric, handler setJumlah, tanpa min="1" */}
                 <input
                   type="text"
                   inputMode="numeric"
@@ -165,7 +223,6 @@ export default function WorkOrder() {
                   onChange={setJumlah}
                   required
                 />
-                {/* BARU: pesan validasi di bawah kolom */}
                 {pesanJumlah && <small style={{ color: '#c0392b' }}>{pesanJumlah}</small>}
               </div>
               <div className="field full">
@@ -183,6 +240,40 @@ export default function WorkOrder() {
                 </select>
               </div>
             </div>
+
+            <div className="items">
+              <label>Bahan yang dipakai (opsional, stok berkurang otomatis)</label>
+              {bahanRows.map((r, i) => {
+                const info = infoBahan(r);
+                const n = Number(r.jumlah) || 0;
+                const sisa = info ? info.stok - n : null;
+                return (
+                  <div className="item-row" key={i}>
+                    <select value={r.jenis_bahan} onChange={(e) => setBahan(i, { jenis_bahan: e.target.value, id: '' })}>
+                      <option value="kain">Kain</option>
+                      <option value="bahan_pendukung">Bahan pendukung</option>
+                    </select>
+                    <select value={r.id} onChange={(e) => setBahan(i, { id: e.target.value })}>
+                      <option value="">Pilih...</option>
+                      {r.jenis_bahan === 'kain'
+                        ? kainList.map((k) => <option key={k.id_kain} value={k.id_kain}>{k.nama_kain}</option>)
+                        : bahanList.map((b) => <option key={b.id_bahan} value={b.id_bahan}>{b.nama_bahan}</option>)}
+                    </select>
+                    <input type="number" min="1" placeholder="Jumlah dipakai" value={r.jumlah} onChange={(e) => setBahan(i, { jumlah: e.target.value })} />
+                    <span className="muted">{info ? `Stok: ${angka(info.stok)}` : 'Stok: -'}</span>
+                    <span className="subtotal" style={sisa !== null && sisa < 0 ? { color: '#c0392b' } : undefined}>
+                      {info && r.jumlah !== '' ? `Sisa: ${angka(sisa)}` : ''}
+                    </span>
+                    <button type="button" className="icon-btn" onClick={() => setBahanRows((l) => l.filter((_, idx) => idx !== i))} aria-label="Hapus bahan">x</button>
+                  </div>
+                );
+              })}
+              <div className="items-foot">
+                <button type="button" className="btn ghost sm" onClick={() => setBahanRows((l) => [...l, bahanKosong()])}>+ Tambah bahan</button>
+              </div>
+              {pesanBahan && <small style={{ color: '#c0392b' }}>{pesanBahan}</small>}
+            </div>
+
             <div className="modal-actions">
               <button type="button" className="btn ghost" onClick={() => setModal(false)} disabled={saving}>Batal</button>
               <button className="btn primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Buat Work Order'}</button>
