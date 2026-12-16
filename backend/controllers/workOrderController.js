@@ -249,4 +249,8 @@ async function updateStatus(req, res) {
   return ok(res, data[0], 'Status work order berhasil diperbarui');
 }
 
+<<<<<<< Updated upstream
 module.exports = { create, list, detail, updateStatus, ubahBahan };
+=======
+module.exports = { create, list, detail, updateStatus, ubahBahan };
+>>>>>>> Stashed changes
