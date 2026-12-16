@@ -8,7 +8,8 @@ import { angka, hariIni, tgl } from '../utils/format';
 
 const bahanKosong = () => ({ jenis_bahan: 'kain', id: '', jumlah: '' });
 
-// Owner: BuatWorkOrder (POST /work-order), termasuk bahan yang dipakai (stok berkurang otomatis).
+// Owner: BuatWorkOrder (POST /work-order), termasuk bahan yang dipakai (stok berkurang otomatis),
+// dan ubah bahan selama status proses (PUT /work-order/:id/bahan, stok disesuaikan dengan selisih).
 // Owner & Admin: lihat daftar dan ubah status
 // (MulaiProduksi / SelesaiProduksi -> PATCH /work-order/:id/status).
 export default function WorkOrder() {
@@ -30,6 +31,8 @@ export default function WorkOrder() {
   const [bahanList, setBahanList] = useState([]);     // stok bahan pendukung
   const [bahanRows, setBahanRows] = useState([]);     // bahan yang dipakai pada work order ini
   const [pesanBahan, setPesanBahan] = useState('');
+  const [bahanLama, setBahanLama] = useState({});     // jumlah bahan lama per bahan (saat ubah bahan)
+  const [editBahan, setEditBahan] = useState(null);   // work order yang bahannya sedang diubah
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(null); // { row, next }
 
@@ -53,6 +56,7 @@ export default function WorkOrder() {
     setPesanJumlah('');
     setPesanBahan('');
     setBahanRows([]);
+    setBahanLama({});
     setModal(true);
     try {
       const [m, t, k, b] = await Promise.all([
@@ -80,6 +84,67 @@ export default function WorkOrder() {
 
   const setBahan = (i, patch) => setBahanRows((l) => l.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
 
+  // Validasi bahan yang dipakai (baris yang sama sekali kosong diabaikan).
+  // Pemakaian tambahan (jumlah baru dikurangi jumlah lama) tidak boleh melebihi stok saat ini.
+  const validasiBahan = () => {
+    const dipakai = bahanRows.filter((r) => r.id !== '' || r.jumlah !== '');
+    const total = {};
+    for (const r of dipakai) {
+      const info = infoBahan(r);
+      const n = Number(r.jumlah);
+      if (!info) return { pesan: 'Pilih bahan pada setiap baris bahan yang dipakai.' };
+      if (!Number.isInteger(n) || n < 1) return { pesan: `Jumlah ${info.nama} harus berupa bilangan bulat minimal 1.` };
+      const kunci = `${r.jenis_bahan}:${r.id}`;
+      total[kunci] = (total[kunci] || 0) + n;
+      const tambahan = total[kunci] - (bahanLama[kunci] || 0);
+      if (tambahan > info.stok) return { pesan: `Stok ${info.nama} tidak cukup (tersedia ${angka(info.stok)}).` };
+    }
+    return { dipakai };
+  };
+
+  const bentukBahan = (dipakai) => dipakai.map((r) => ({
+    jenis_bahan: r.jenis_bahan,
+    [r.jenis_bahan === 'kain' ? 'id_kain' : 'id_bahan']: Number(r.id),
+    jumlah: Number(r.jumlah),
+  }));
+
+  const openEditBahan = (w) => {
+    setFormError(null);
+    setPesanBahan('');
+    const lama = {};
+    const awal = (w.pemakaian || []).map((p) => {
+      const idBahan = p.jenis_bahan === 'kain' ? p.id_kain : p.id_bahan;
+      const kunci = `${p.jenis_bahan}:${idBahan}`;
+      lama[kunci] = (lama[kunci] || 0) + p.jumlah;
+      return { jenis_bahan: p.jenis_bahan, id: String(idBahan), jumlah: String(p.jumlah) };
+    });
+    setBahanLama(lama);
+    setBahanRows(awal);
+    setEditBahan(w);
+    Promise.all([api.get('/kain'), api.get('/bahan-pendukung')])
+      .then(([k, b]) => { setKainList(k); setBahanList(b); })
+      .catch((e) => setFormError(e));
+  };
+
+  const simpanBahan = async (e) => {
+    e.preventDefault();
+    const v = validasiBahan();
+    if (v.pesan) { setPesanBahan(v.pesan); return; }
+    setPesanBahan('');
+    setSaving(true);
+    setFormError(null);
+    try {
+      await api.put(`/work-order/${editBahan.id_wo}/bahan`, { bahan: bentukBahan(v.dipakai) });
+      toast(`Bahan WO #${editBahan.id_wo} berhasil diperbarui, stok disesuaikan`);
+      setEditBahan(null);
+      load();
+    } catch (err) {
+      setFormError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const create = async (e) => {
     e.preventDefault();
 
@@ -89,21 +154,9 @@ export default function WorkOrder() {
       return;
     }
 
-    // validasi bahan yang dipakai (baris yang sama sekali kosong diabaikan)
-    const dipakai = bahanRows.filter((r) => r.id !== '' || r.jumlah !== '');
-    const dihitung = {};
-    for (const r of dipakai) {
-      const info = infoBahan(r);
-      const n = Number(r.jumlah);
-      if (!info) { setPesanBahan('Pilih bahan pada setiap baris bahan yang dipakai.'); return; }
-      if (!Number.isInteger(n) || n < 1) { setPesanBahan(`Jumlah ${info.nama} harus berupa bilangan bulat minimal 1.`); return; }
-      const kunci = `${r.jenis_bahan}:${r.id}`;
-      dihitung[kunci] = (dihitung[kunci] || 0) + n;
-      if (dihitung[kunci] > info.stok) {
-        setPesanBahan(`Stok ${info.nama} tidak cukup (tersedia ${angka(info.stok)}).`);
-        return;
-      }
-    }
+    const v = validasiBahan();
+    if (v.pesan) { setPesanBahan(v.pesan); return; }
+    const dipakai = v.dipakai;
     setPesanBahan('');
 
     setSaving(true);
@@ -112,11 +165,7 @@ export default function WorkOrder() {
       const body = { tanggal: form.tanggal, jumlah_produksi: Number(form.jumlah_produksi), id_model: Number(form.id_model) };
       if (form.id_tim) body.id_tim = Number(form.id_tim);
       if (dipakai.length) {
-        body.bahan = dipakai.map((r) => ({
-          jenis_bahan: r.jenis_bahan,
-          [r.jenis_bahan === 'kain' ? 'id_kain' : 'id_bahan']: Number(r.id),
-          jumlah: Number(r.jumlah),
-        }));
+        body.bahan = bentukBahan(dipakai);
       }
       await api.post('/work-order', body);
       toast(dipakai.length ? 'Work order berhasil dibuat, stok bahan berkurang' : 'Work order berhasil dibuat');
@@ -152,6 +201,42 @@ export default function WorkOrder() {
     setPesanJumlah(nilai !== bersih ? 'Jumlah produksi hanya boleh berisi angka.' : '');
     setForm((f) => ({ ...f, jumlah_produksi: bersih }));
   };
+
+  const renderBahanEditor = () => (
+    <div className="items">
+      <label>Bahan yang dipakai (opsional, stok berkurang otomatis)</label>
+      {bahanRows.map((r, i) => {
+        const info = infoBahan(r);
+        const n = Number(r.jumlah) || 0;
+        const delta = n - (bahanLama[`${r.jenis_bahan}:${r.id}`] || 0);
+        const sisa = info ? info.stok - delta : null;
+        return (
+          <div className="item-row" key={i}>
+            <select value={r.jenis_bahan} onChange={(e) => setBahan(i, { jenis_bahan: e.target.value, id: '' })}>
+              <option value="kain">Kain</option>
+              <option value="bahan_pendukung">Bahan pendukung</option>
+            </select>
+            <select value={r.id} onChange={(e) => setBahan(i, { id: e.target.value })}>
+              <option value="">Pilih...</option>
+              {r.jenis_bahan === 'kain'
+                ? kainList.map((k) => <option key={k.id_kain} value={k.id_kain}>{k.nama_kain}</option>)
+                : bahanList.map((b) => <option key={b.id_bahan} value={b.id_bahan}>{b.nama_bahan}</option>)}
+            </select>
+            <input type="number" min="1" placeholder="Jumlah dipakai" value={r.jumlah} onChange={(e) => setBahan(i, { jumlah: e.target.value })} />
+            <span className="muted">{info ? `Stok: ${angka(info.stok)}` : 'Stok: -'}</span>
+            <span className="subtotal" style={sisa !== null && sisa < 0 ? { color: '#c0392b' } : undefined}>
+              {info && r.jumlah !== '' ? `Sisa: ${angka(sisa)}` : ''}
+            </span>
+            <button type="button" className="icon-btn" onClick={() => setBahanRows((l) => l.filter((_, idx) => idx !== i))} aria-label="Hapus bahan">x</button>
+          </div>
+        );
+      })}
+      <div className="items-foot">
+        <button type="button" className="btn ghost sm" onClick={() => setBahanRows((l) => [...l, bahanKosong()])}>+ Tambah bahan</button>
+      </div>
+      {pesanBahan && <small style={{ color: '#c0392b' }}>{pesanBahan}</small>}
+    </div>
+  );
 
   const namaPakai = (p) => (p.jenis_bahan === 'kain' ? p.kain?.nama_kain : p.bahan_pendukung?.nama_bahan) || '-';
 
@@ -193,6 +278,9 @@ export default function WorkOrder() {
                       <td className="right">{angka(w.jumlah_produksi)}</td>
                       <td><StatusBadge status={w.status} /></td>
                       <td className="right nowrap">
+                        {isOwner && w.status === 'proses' && (
+                          <><button className="btn ghost sm" onClick={() => openEditBahan(w)}>Ubah bahan</button>{' '}</>
+                        )}
                         {w.status === 'proses'
                           ? <button className="btn ok sm" onClick={() => setConfirm({ row: w, next: 'selesai' })}>Tandai selesai</button>
                           : <button className="btn ghost sm" onClick={() => setConfirm({ row: w, next: 'proses' })}>Kembalikan ke proses</button>}
@@ -241,42 +329,28 @@ export default function WorkOrder() {
               </div>
             </div>
 
-            <div className="items">
-              <label>Bahan yang dipakai (opsional, stok berkurang otomatis)</label>
-              {bahanRows.map((r, i) => {
-                const info = infoBahan(r);
-                const n = Number(r.jumlah) || 0;
-                const sisa = info ? info.stok - n : null;
-                return (
-                  <div className="item-row" key={i}>
-                    <select value={r.jenis_bahan} onChange={(e) => setBahan(i, { jenis_bahan: e.target.value, id: '' })}>
-                      <option value="kain">Kain</option>
-                      <option value="bahan_pendukung">Bahan pendukung</option>
-                    </select>
-                    <select value={r.id} onChange={(e) => setBahan(i, { id: e.target.value })}>
-                      <option value="">Pilih...</option>
-                      {r.jenis_bahan === 'kain'
-                        ? kainList.map((k) => <option key={k.id_kain} value={k.id_kain}>{k.nama_kain}</option>)
-                        : bahanList.map((b) => <option key={b.id_bahan} value={b.id_bahan}>{b.nama_bahan}</option>)}
-                    </select>
-                    <input type="number" min="1" placeholder="Jumlah dipakai" value={r.jumlah} onChange={(e) => setBahan(i, { jumlah: e.target.value })} />
-                    <span className="muted">{info ? `Stok: ${angka(info.stok)}` : 'Stok: -'}</span>
-                    <span className="subtotal" style={sisa !== null && sisa < 0 ? { color: '#c0392b' } : undefined}>
-                      {info && r.jumlah !== '' ? `Sisa: ${angka(sisa)}` : ''}
-                    </span>
-                    <button type="button" className="icon-btn" onClick={() => setBahanRows((l) => l.filter((_, idx) => idx !== i))} aria-label="Hapus bahan">x</button>
-                  </div>
-                );
-              })}
-              <div className="items-foot">
-                <button type="button" className="btn ghost sm" onClick={() => setBahanRows((l) => [...l, bahanKosong()])}>+ Tambah bahan</button>
-              </div>
-              {pesanBahan && <small style={{ color: '#c0392b' }}>{pesanBahan}</small>}
-            </div>
+            {renderBahanEditor()}
 
             <div className="modal-actions">
               <button type="button" className="btn ghost" onClick={() => setModal(false)} disabled={saving}>Batal</button>
               <button className="btn primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Buat Work Order'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {editBahan && (
+        <Modal title={`Ubah Bahan WO #${editBahan.id_wo}`} onClose={() => !saving && setEditBahan(null)} wide>
+          <form onSubmit={simpanBahan}>
+            <FormErrors error={formError} />
+            <p className="muted">
+              {editBahan.model?.nama_model || '-'} - {angka(editBahan.jumlah_produksi)} pcs.
+              Stok disesuaikan otomatis: berkurang bila pemakaian naik, kembali bila pemakaian turun.
+            </p>
+            {renderBahanEditor()}
+            <div className="modal-actions">
+              <button type="button" className="btn ghost" onClick={() => setEditBahan(null)} disabled={saving}>Batal</button>
+              <button className="btn primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
             </div>
           </form>
         </Modal>
