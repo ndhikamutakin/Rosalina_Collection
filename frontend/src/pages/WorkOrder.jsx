@@ -6,10 +6,12 @@ import { Confirm, Modal } from '../components/Modal';
 import { Empty, FormErrors, Loading, LoadError, PageHeader, StatusBadge } from '../components/ui';
 import { angka, hariIni, tgl } from '../utils/format';
 
-const bahanKosong = () => ({ jenis_bahan: 'kain', id: '', jumlah: '' });
+const bahanKosong = () => ({ jenis_bahan: 'kain', id: '', per_pcs: '' });
 
-// Owner: BuatWorkOrder (POST /work-order), termasuk bahan yang dipakai (stok berkurang otomatis),
-// dan ubah bahan selama status proses (PUT /work-order/:id/bahan, stok disesuaikan dengan selisih).
+// Owner: BuatWorkOrder (POST /work-order), termasuk bahan yang dipakai per pcs
+// (total = pemakaian per pcs x jumlah produksi, stok berkurang otomatis),
+// ubah work order selama status proses (PUT /work-order/:id, stok disesuaikan dengan selisih),
+// dan hapus work order (DELETE /work-order/:id, stok dikembalikan).
 // Owner & Admin: lihat daftar dan ubah status
 // (MulaiProduksi / SelesaiProduksi -> PATCH /work-order/:id/status).
 export default function WorkOrder() {
@@ -29,12 +31,12 @@ export default function WorkOrder() {
   const [tims, setTims] = useState([]);
   const [kainList, setKainList] = useState([]);       // stok kain (untuk bahan yang dipakai)
   const [bahanList, setBahanList] = useState([]);     // stok bahan pendukung
-  const [bahanRows, setBahanRows] = useState([]);     // bahan yang dipakai pada work order ini
+  const [bahanRows, setBahanRows] = useState([]);     // bahan yang dipakai pada work order ini (per pcs)
   const [pesanBahan, setPesanBahan] = useState('');
-  const [bahanLama, setBahanLama] = useState({});     // jumlah bahan lama per bahan (saat ubah bahan)
-  const [editBahan, setEditBahan] = useState(null);   // work order yang bahannya sedang diubah
+  const [bahanLama, setBahanLama] = useState({});     // total pemakaian lama per bahan (saat ubah)
+  const [editWo, setEditWo] = useState(null);         // work order yang sedang diubah
   const [saving, setSaving] = useState(false);
-  const [confirm, setConfirm] = useState(null); // { row, next }
+  const [confirm, setConfirm] = useState(null); // { row, next } atau { row, hapus: true }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -71,33 +73,44 @@ export default function WorkOrder() {
     }
   };
 
-  // Data bahan (nama + stok) untuk satu baris pemakaian
+  // Data bahan (nama + stok + satuan) untuk satu baris pemakaian
   const infoBahan = (r) => {
     if (!r.id) return null;
     if (r.jenis_bahan === 'kain') {
       const k = kainList.find((x) => String(x.id_kain) === String(r.id));
-      return k ? { nama: k.nama_kain, stok: Number(k.stok) || 0 } : null;
+      return k ? { nama: k.nama_kain, stok: Number(k.stok) || 0, satuan: k.satuan } : null;
     }
     const b = bahanList.find((x) => String(x.id_bahan) === String(r.id));
-    return b ? { nama: b.nama_bahan, stok: Number(b.stok) || 0 } : null;
+    return b ? { nama: b.nama_bahan, stok: Number(b.stok) || 0, satuan: b.satuan } : null;
   };
 
-  const setBahan = (i, patch) => setBahanRows((l) => l.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
+  const setBahan = (i, patch) => {
+    setPesanBahan('');
+    setBahanRows((l) => l.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
+  };
+
+  // Target produksi yang sedang diisi (form buat atau form ubah)
+  const target = Number(form.jumlah_produksi) || 0;
+  const kunci = (r) => `${r.jenis_bahan}:${r.id}`;
 
   // Validasi bahan yang dipakai (baris yang sama sekali kosong diabaikan).
-  // Pemakaian tambahan (jumlah baru dikurangi jumlah lama) tidak boleh melebihi stok saat ini.
+  // Total = per pcs x target. Tambahan pemakaian (total baru - total lama) tidak boleh melebihi stok.
   const validasiBahan = () => {
-    const dipakai = bahanRows.filter((r) => r.id !== '' || r.jumlah !== '');
+    const dipakai = bahanRows.filter((r) => r.id !== '' || r.per_pcs !== '');
     const total = {};
     for (const r of dipakai) {
       const info = infoBahan(r);
-      const n = Number(r.jumlah);
+      const n = Number(r.per_pcs);
       if (!info) return { pesan: 'Pilih bahan pada setiap baris bahan yang dipakai.' };
-      if (!Number.isInteger(n) || n < 1) return { pesan: `Jumlah ${info.nama} harus berupa bilangan bulat minimal 1.` };
-      const kunci = `${r.jenis_bahan}:${r.id}`;
-      total[kunci] = (total[kunci] || 0) + n;
-      const tambahan = total[kunci] - (bahanLama[kunci] || 0);
-      if (tambahan > info.stok) return { pesan: `Stok ${info.nama} tidak cukup (tersedia ${angka(info.stok)}).` };
+      if (r.per_pcs === '' || !Number.isInteger(n) || n < 1) {
+        return { pesan: `Pemakaian per pcs ${info.nama} harus berupa bilangan bulat minimal 1 ${info.satuan}.` };
+      }
+      const k = kunci(r);
+      total[k] = (total[k] || 0) + n * target;
+      const tambahan = total[k] - (bahanLama[k] || 0);
+      if (tambahan > info.stok) {
+        return { pesan: `Stok ${info.nama} tidak cukup (tersedia ${angka(info.stok)} ${info.satuan}, dibutuhkan ${angka(tambahan)} ${info.satuan}).` };
+      }
     }
     return { dipakai };
   };
@@ -105,38 +118,50 @@ export default function WorkOrder() {
   const bentukBahan = (dipakai) => dipakai.map((r) => ({
     jenis_bahan: r.jenis_bahan,
     [r.jenis_bahan === 'kain' ? 'id_kain' : 'id_bahan']: Number(r.id),
-    jumlah: Number(r.jumlah),
+    jumlah_per_pcs: Number(r.per_pcs),
   }));
 
-  const openEditBahan = (w) => {
+  const openEdit = (w) => {
     setFormError(null);
     setPesanBahan('');
+    setPesanJumlah('');
     const lama = {};
     const awal = (w.pemakaian || []).map((p) => {
       const idBahan = p.jenis_bahan === 'kain' ? p.id_kain : p.id_bahan;
-      const kunci = `${p.jenis_bahan}:${idBahan}`;
-      lama[kunci] = (lama[kunci] || 0) + p.jumlah;
-      return { jenis_bahan: p.jenis_bahan, id: String(idBahan), jumlah: String(p.jumlah) };
+      const k = `${p.jenis_bahan}:${idBahan}`;
+      lama[k] = (lama[k] || 0) + p.jumlah;
+      // Data lama tanpa per pcs: dikosongkan agar diisi ulang
+      return { jenis_bahan: p.jenis_bahan, id: String(idBahan), per_pcs: p.jumlah_per_pcs ? String(p.jumlah_per_pcs) : '' };
     });
     setBahanLama(lama);
     setBahanRows(awal);
-    setEditBahan(w);
+    setForm({ jumlah_produksi: String(w.jumlah_produksi) });
+    setEditWo(w);
     Promise.all([api.get('/kain'), api.get('/bahan-pendukung')])
       .then(([k, b]) => { setKainList(k); setBahanList(b); })
       .catch((e) => setFormError(e));
   };
 
-  const simpanBahan = async (e) => {
+  const cekJumlah = () => {
+    if (!Number.isInteger(target) || target < 1) {
+      setPesanJumlah('Jumlah produksi minimal 1.');
+      return false;
+    }
+    return true;
+  };
+
+  const simpanUbah = async (e) => {
     e.preventDefault();
+    if (!cekJumlah()) return;
     const v = validasiBahan();
     if (v.pesan) { setPesanBahan(v.pesan); return; }
     setPesanBahan('');
     setSaving(true);
     setFormError(null);
     try {
-      await api.put(`/work-order/${editBahan.id_wo}/bahan`, { bahan: bentukBahan(v.dipakai) });
-      toast(`Bahan WO #${editBahan.id_wo} berhasil diperbarui, stok disesuaikan`);
-      setEditBahan(null);
+      await api.put(`/work-order/${editWo.id_wo}`, { jumlah_produksi: target, bahan: bentukBahan(v.dipakai) });
+      toast(`WO #${editWo.id_wo} berhasil diperbarui, stok disesuaikan`);
+      setEditWo(null);
       load();
     } catch (err) {
       setFormError(err);
@@ -149,10 +174,7 @@ export default function WorkOrder() {
     e.preventDefault();
 
     // domain check, jumlah produksi minimal 1
-    if (Number(form.jumlah_produksi) < 1) {
-      setPesanJumlah('Jumlah produksi minimal 1.');
-      return;
-    }
+    if (!cekJumlah()) return;
 
     const v = validasiBahan();
     if (v.pesan) { setPesanBahan(v.pesan); return; }
@@ -162,7 +184,7 @@ export default function WorkOrder() {
     setSaving(true);
     setFormError(null);
     try {
-      const body = { tanggal: form.tanggal, jumlah_produksi: Number(form.jumlah_produksi), id_model: Number(form.id_model) };
+      const body = { tanggal: form.tanggal, jumlah_produksi: target, id_model: Number(form.id_model) };
       if (form.id_tim) body.id_tim = Number(form.id_tim);
       if (dipakai.length) {
         body.bahan = bentukBahan(dipakai);
@@ -192,6 +214,20 @@ export default function WorkOrder() {
     }
   };
 
+  const hapus = async () => {
+    setSaving(true);
+    try {
+      await api.del(`/work-order/${confirm.row.id_wo}`);
+      toast(`WO #${confirm.row.id_wo} berhasil dihapus, stok bahan dikembalikan`);
+      load();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setSaving(false);
+      setConfirm(null);
+    }
+  };
+
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
   // data-type check, karakter non-angka ditolak dan muncul pesan singkat
@@ -202,16 +238,20 @@ export default function WorkOrder() {
     setForm((f) => ({ ...f, jumlah_produksi: bersih }));
   };
 
+  // Pemakaian per pcs hanya bilangan bulat
+  const setPerPcs = (i) => (e) => setBahan(i, { per_pcs: e.target.value.replace(/\D/g, '') });
+
   const renderBahanEditor = () => (
     <div className="items">
-      <label>Bahan yang dipakai (opsional, stok berkurang otomatis)</label>
+      <label>Bahan yang dipakai per pcs (opsional, total = per pcs x jumlah produksi, stok berkurang otomatis)</label>
       {bahanRows.map((r, i) => {
         const info = infoBahan(r);
-        const n = Number(r.jumlah) || 0;
-        const delta = n - (bahanLama[`${r.jenis_bahan}:${r.id}`] || 0);
+        const total = (Number(r.per_pcs) || 0) * target;
+        const delta = total - (bahanLama[kunci(r)] || 0);
         const sisa = info ? info.stok - delta : null;
+        const satuan = info?.satuan || '';
         return (
-          <div className="item-row" key={i}>
+          <div className="item-row pakai" key={i}>
             <select value={r.jenis_bahan} onChange={(e) => setBahan(i, { jenis_bahan: e.target.value, id: '' })}>
               <option value="kain">Kain</option>
               <option value="bahan_pendukung">Bahan pendukung</option>
@@ -222,10 +262,18 @@ export default function WorkOrder() {
                 ? kainList.map((k) => <option key={k.id_kain} value={k.id_kain}>{k.nama_kain}</option>)
                 : bahanList.map((b) => <option key={b.id_bahan} value={b.id_bahan}>{b.nama_bahan}</option>)}
             </select>
-            <input type="number" min="1" placeholder="Jumlah dipakai" value={r.jumlah} onChange={(e) => setBahan(i, { jumlah: e.target.value })} />
-            <span className="muted">{info ? `Stok: ${angka(info.stok)}` : 'Stok: -'}</span>
-            <span className="subtotal" style={sisa !== null && sisa < 0 ? { color: '#c0392b' } : undefined}>
-              {info && r.jumlah !== '' ? `Sisa: ${angka(sisa)}` : ''}
+            <div className="with-unit">
+              <input type="text" inputMode="numeric" placeholder="Per pcs" value={r.per_pcs} onChange={setPerPcs(i)} />
+              <span>{satuan ? `${satuan}/pcs` : ''}</span>
+            </div>
+            <span className="muted">{info ? `Stok: ${angka(info.stok)} ${satuan}` : 'Stok: -'}</span>
+            <span className="subtotal">
+              {info && r.per_pcs !== '' ? (
+                <>
+                  Total: {angka(total)} {satuan}<br />
+                  <span style={sisa < 0 ? { color: '#c0392b' } : undefined}>Sisa: {angka(sisa)} {satuan}</span>
+                </>
+              ) : ''}
             </span>
             <button type="button" className="icon-btn" onClick={() => setBahanRows((l) => l.filter((_, idx) => idx !== i))} aria-label="Hapus bahan">x</button>
           </div>
@@ -239,6 +287,13 @@ export default function WorkOrder() {
   );
 
   const namaPakai = (p) => (p.jenis_bahan === 'kain' ? p.kain?.nama_kain : p.bahan_pendukung?.nama_bahan) || '-';
+  const satuanPakai = (p) => (p.jenis_bahan === 'kain' ? p.kain?.satuan : p.bahan_pendukung?.satuan) || '';
+  const teksPakai = (p) => {
+    const s = satuanPakai(p);
+    return p.jumlah_per_pcs
+      ? `${namaPakai(p)}: ${angka(p.jumlah_per_pcs)} ${s}/pcs, total ${angka(p.jumlah)} ${s}`
+      : `${namaPakai(p)}: total ${angka(p.jumlah)} ${s}`;
+  };
 
   return (
     <>
@@ -271,7 +326,7 @@ export default function WorkOrder() {
                       <td>
                         {w.pemakaian?.length ? (
                           <ul className="mini-list">
-                            {w.pemakaian.map((p) => <li key={p.id_pemakaian}>{namaPakai(p)}: {angka(p.jumlah)}</li>)}
+                            {w.pemakaian.map((p) => <li key={p.id_pemakaian}>{teksPakai(p)}</li>)}
                           </ul>
                         ) : <span className="muted">-</span>}
                       </td>
@@ -279,11 +334,14 @@ export default function WorkOrder() {
                       <td><StatusBadge status={w.status} /></td>
                       <td className="right nowrap">
                         {isOwner && w.status === 'proses' && (
-                          <><button className="btn ghost sm" onClick={() => openEditBahan(w)}>Ubah bahan</button>{' '}</>
+                          <><button className="btn ghost sm" onClick={() => openEdit(w)}>Ubah</button>{' '}</>
                         )}
                         {w.status === 'proses'
                           ? <button className="btn ok sm" onClick={() => setConfirm({ row: w, next: 'selesai' })}>Tandai selesai</button>
                           : <button className="btn ghost sm" onClick={() => setConfirm({ row: w, next: 'proses' })}>Kembalikan ke proses</button>}
+                        {isOwner && (
+                          <>{' '}<button className="btn danger-ghost sm" onClick={() => setConfirm({ row: w, hapus: true })}>Hapus</button></>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -339,30 +397,48 @@ export default function WorkOrder() {
         </Modal>
       )}
 
-      {editBahan && (
-        <Modal title={`Ubah Bahan WO #${editBahan.id_wo}`} onClose={() => !saving && setEditBahan(null)} wide>
-          <form onSubmit={simpanBahan}>
+      {editWo && (
+        <Modal title={`Ubah WO #${editWo.id_wo}`} onClose={() => !saving && setEditWo(null)} wide>
+          <form onSubmit={simpanUbah}>
             <FormErrors error={formError} />
             <p className="muted">
-              {editBahan.model?.nama_model || '-'} - {angka(editBahan.jumlah_produksi)} pcs.
-              Stok disesuaikan otomatis: berkurang bila pemakaian naik, kembali bila pemakaian turun.
+              {editWo.model?.nama_model || '-'}. Stok disesuaikan otomatis: berkurang bila total pemakaian naik,
+              kembali bila total pemakaian turun.
             </p>
+            <div className="form-grid">
+              <div className="field">
+                <label>Jumlah produksi <span className="req">*</span></label>
+                <input type="text" inputMode="numeric" value={form.jumlah_produksi} onChange={setJumlah} required />
+                {pesanJumlah && <small style={{ color: '#c0392b' }}>{pesanJumlah}</small>}
+              </div>
+            </div>
             {renderBahanEditor()}
             <div className="modal-actions">
-              <button type="button" className="btn ghost" onClick={() => setEditBahan(null)} disabled={saving}>Batal</button>
+              <button type="button" className="btn ghost" onClick={() => setEditWo(null)} disabled={saving}>Batal</button>
               <button className="btn primary" disabled={saving}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
             </div>
           </form>
         </Modal>
       )}
 
-      {confirm && (
+      {confirm && !confirm.hapus && (
         <Confirm
           title="Ubah status work order"
           message={`Ubah status WO #${confirm.row.id_wo} menjadi "${confirm.next}"?`}
           confirmText="Ya, ubah"
           busy={saving}
           onConfirm={ubahStatus}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
+      {confirm?.hapus && (
+        <Confirm
+          title="Hapus work order"
+          message={`WO #${confirm.row.id_wo} akan dihapus dan stok bahan yang dipakai dikembalikan. Work order yang sudah punya hasil potong, jahit, atau QC tidak dapat dihapus. Lanjutkan?`}
+          confirmText="Ya, hapus"
+          danger
+          busy={saving}
+          onConfirm={hapus}
           onCancel={() => setConfirm(null)}
         />
       )}
