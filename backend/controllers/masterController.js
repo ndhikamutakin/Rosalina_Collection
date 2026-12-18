@@ -1,5 +1,9 @@
 const { makeCrud } = require('../utils/crud');
 
+// Satuan stok yang diizinkan (sama dengan constraint di database)
+const SATUAN_KAIN = ['cm'];
+const SATUAN_BAHAN = ['pcs', 'cm', 'cone'];
+
 // Model Produksi: Tambah / Update / Hapus / Lihat Model Produksi
 const modelProduksi = makeCrud({
   table: 'model_produksi',
@@ -20,6 +24,7 @@ const kain = makeCrud({
     nama_kain: { label: 'Nama kain', required: true, type: 'string' },
     jenis: { label: 'Jenis kain', required: true, type: 'string' },
     stok: { label: 'Stok', required: true, type: 'int', min: 0 },
+    satuan: { label: 'Satuan', required: true, type: 'enum', values: SATUAN_KAIN },
   },
 });
 
@@ -31,6 +36,7 @@ const bahanPendukung = makeCrud({
   rules: {
     nama_bahan: { label: 'Nama bahan', required: true, type: 'string' },
     stok: { label: 'Stok', required: true, type: 'int', min: 0 },
+    satuan: { label: 'Satuan', required: true, type: 'enum', values: SATUAN_BAHAN },
   },
 });
 

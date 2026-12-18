@@ -48,7 +48,9 @@ router.get('/work-order', semua, workOrder.list);
 router.get('/work-order/:id', semua, workOrder.detail);
 router.post('/work-order', ownerSaja, workOrder.create);
 router.patch('/work-order/:id/status', semua, workOrder.updateStatus);
+router.put('/work-order/:id', ownerSaja, workOrder.update);
 router.put('/work-order/:id/bahan', ownerSaja, workOrder.ubahBahan);
+router.delete('/work-order/:id', ownerSaja, workOrder.remove);
 
 // ---------- Pembelian bahan (Admin) ----------
 router.get('/pembelian-bahan/total', semua, pembelian.hitungTotal); // sebelum /:id
