@@ -1,5 +1,9 @@
 const supabase = require('../config/supabase');
 const { makeCrud } = require('../utils/crud');
+const {
+  cekJahit, cekHapusJahit, cekQc, cekUbahPotong, cekHapusPotong,
+} = require('../utils/validasiProduksi');
+const { sinkronDariPerubahanQc } = require('../utils/statusWO');
 
 const SELECT_WO = '*, work_order(id_wo, tanggal, status, model:model_produksi(nama_model))';
 
@@ -23,7 +27,14 @@ const hasilPotong = makeCrud({
     jumlah: { label: 'Jumlah hasil potong', required: true, type: 'int', min: 1 },
     tanggal: { label: 'Tanggal', type: 'date' },
   },
-  beforeSave: async (clean) => (clean.id_wo ? cekWorkOrder(clean.id_wo) : null),
+  beforeSave: async (clean, id) => {
+    if (clean.id_wo) {
+      const msg = await cekWorkOrder(clean.id_wo);
+      if (msg) return msg;
+    }
+    return cekUbahPotong(clean, id);
+  },
+  beforeDelete: cekHapusPotong,
 });
 
 // Catat / Update / Hapus Hasil Jahit (terhubung ke hasil potong)
@@ -38,25 +49,18 @@ const hasilJahit = makeCrud({
     jumlah: { label: 'Jumlah hasil jahit', required: true, type: 'int', min: 1 },
     tanggal: { label: 'Tanggal', type: 'date' },
   },
-  beforeSave: async (clean) => {
+  beforeSave: async (clean, id) => {
     if (clean.id_wo) {
       const msg = await cekWorkOrder(clean.id_wo);
       if (msg) return msg;
     }
-    if (clean.id_potong) {
-      const { data, error } = await supabase
-        .from('hasil_potong').select('id_potong, id_wo').eq('id_potong', clean.id_potong).maybeSingle();
-      if (error) return 'Gagal memeriksa hasil potong';
-      if (!data) return 'Hasil potong tidak ditemukan';
-      if (clean.id_wo && data.id_wo !== clean.id_wo) {
-        return 'Hasil potong tidak sesuai dengan work order yang dipilih';
-      }
-    }
-    return null;
+    return cekJahit(clean, id);
   },
+  beforeDelete: cekHapusJahit,
 });
 
 // Catat / Update / Hapus Hasil QC (jumlah lolos dan reject)
+// DF-06: setiap perubahan QC menyinkronkan status work order (selesai bila total QC >= target)
 const hasilQc = makeCrud({
   table: 'hasil_qc',
   idCol: 'id_qc',
@@ -78,9 +82,13 @@ const hasilQc = makeCrud({
       clean.jumlah = clean.jumlah_lolos + clean.jumlah_reject;
       if (clean.jumlah < 1) return 'Total hasil QC minimal 1';
     }
-    if (clean.id_wo) return cekWorkOrder(clean.id_wo);
-    return null;
+    if (clean.id_wo) {
+      const msg = await cekWorkOrder(clean.id_wo);
+      if (msg) return msg;
+    }
+    return cekQc(clean, id);
   },
+  afterChange: sinkronDariPerubahanQc,
 });
 
 module.exports = { hasilPotong, hasilJahit, hasilQc };
