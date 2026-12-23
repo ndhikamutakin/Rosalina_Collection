@@ -119,20 +119,9 @@ export default function CrudPage({ title, subtitle, endpoint, idKey, label, colu
     }
   };
 
-  // Field dengan `integer: true` wajib bilangan bulat (mis. stok)
-  const cekBilanganBulat = () => {
-    const salah = fields
-      .filter((f) => f.integer && form[f.name] !== '' && form[f.name] !== null && form[f.name] !== undefined)
-      .filter((f) => !Number.isInteger(Number(form[f.name])))
-      .map((f) => `${f.label} harus berupa bilangan bulat`);
-    return salah.length ? { message: 'Input tidak valid', errors: salah } : null;
-  };
-
   const onSubmit = (e) => {
     e.preventDefault();
-    const salah = cekBilanganBulat();
-    setFormError(salah);
-    if (salah) return;
+    setFormError(null);
     if (modal.mode === 'edit') setConfirm({ type: 'update' }); // konfirmasi update
     else save();
   };
@@ -220,7 +209,6 @@ export default function CrudPage({ title, subtitle, endpoint, idKey, label, colu
                       id={f.name}
                       type={f.type || 'text'}
                       min={f.min}
-                      step={f.step ?? (f.integer ? 1 : undefined)}
                       maxLength={f.maxLength}
                       value={form[f.name]}
                       required={f.required}
