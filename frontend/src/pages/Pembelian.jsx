@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { Confirm, Modal } from '../components/Modal';
 import { Empty, FormErrors, Loading, LoadError, PageHeader } from '../components/ui';
-import { angka, hariIni, rupiah, tgl } from '../utils/format';
+import { angka, hariIni, rupiah, rupiahHarga, tgl } from '../utils/format';
 
 const itemKosong = () => ({ jenis_bahan: 'kain', id: '', jumlah: '', harga_satuan: '' });
 
@@ -58,6 +58,14 @@ export default function Pembelian() {
       .then(([k, b]) => { setKain(k); setBahan(b); })
       .catch(() => {});
   }, []);
+
+  // Satuan stok bahan (kain: cm; bahan pendukung: pcs / cm / cone)
+  const satuanItem = (jenis, id) => {
+    if (!id) return '';
+    const daftar = jenis === 'kain' ? kain : bahan;
+    const kolom = jenis === 'kain' ? 'id_kain' : 'id_bahan';
+    return daftar.find((x) => String(x[kolom]) === String(id))?.satuan || '';
+  };
 
   const namaItem = (it) => {
     if (it.jenis_bahan === 'kain') return kain.find((k) => k.id_kain === it.id_kain)?.nama_kain || `Kain #${it.id_kain}`;
@@ -198,7 +206,9 @@ export default function Pembelian() {
                         {p.items?.length ? (
                           <ul className="mini-list">
                             {p.items.map((it) => (
-                              <li key={it.id_detail}>{namaItem(it)}: {angka(it.jumlah)} x {rupiah(it.harga_satuan)}</li>
+                              <li key={it.id_detail}>
+                                {namaItem(it)}: {angka(it.jumlah)} {satuanItem(it.jenis_bahan, it.jenis_bahan === 'kain' ? it.id_kain : it.id_bahan)} x {rupiahHarga(it.harga_satuan)}
+                              </li>
                             ))}
                           </ul>
                         ) : <span className="muted">Tanpa rincian</span>}
@@ -242,7 +252,9 @@ export default function Pembelian() {
 
             {tampilRincian ? (
               <div className="items">
-                {items.map((it, i) => (
+                {items.map((it, i) => {
+                  const satuan = satuanItem(it.jenis_bahan, it.id);
+                  return (
                   <div className="item-row" key={i}>
                     <select value={it.jenis_bahan} onChange={(e) => setItem(i, { jenis_bahan: e.target.value, id: '' })}>
                       <option value="kain">Kain</option>
@@ -254,12 +266,16 @@ export default function Pembelian() {
                         ? kain.map((k) => <option key={k.id_kain} value={k.id_kain}>{k.nama_kain}</option>)
                         : bahan.map((b) => <option key={b.id_bahan} value={b.id_bahan}>{b.nama_bahan}</option>)}
                     </select>
-                    <input type="number" min="1" placeholder="Jumlah" required value={it.jumlah} onChange={(e) => setItem(i, { jumlah: e.target.value })} />
-                    <input type="number" min="0" placeholder="Harga satuan" required value={it.harga_satuan} onChange={(e) => setItem(i, { harga_satuan: e.target.value })} />
+                    <div className="with-unit">
+                      <input type="text" inputMode="numeric" placeholder="Jumlah" required value={it.jumlah} onChange={(e) => setItem(i, { jumlah: e.target.value.replace(/\D/g, '') })} />
+                      <span>{satuan}</span>
+                    </div>
+                    <input type="number" min="0" step="any" placeholder={satuan ? `Harga per ${satuan}` : 'Harga satuan'} required value={it.harga_satuan} onChange={(e) => setItem(i, { harga_satuan: e.target.value })} />
                     <span className="subtotal">{rupiah((Number(it.jumlah) || 0) * (Number(it.harga_satuan) || 0))}</span>
                     <button type="button" className="icon-btn" disabled={items.length === 1} onClick={() => setItems((l) => l.filter((_, idx) => idx !== i))} aria-label="Hapus item">x</button>
                   </div>
-                ))}
+                  );
+                })}
                 <div className="items-foot">
                   <button type="button" className="btn ghost sm" onClick={() => setItems((l) => [...l, itemKosong()])}>+ Tambah item</button>
                   <strong>Total: {rupiah(totalRincian)}</strong>

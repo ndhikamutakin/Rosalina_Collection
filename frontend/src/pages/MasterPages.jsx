@@ -1,4 +1,13 @@
 import CrudPage from '../components/CrudPage';
+import { angka } from '../utils/format';
+
+// Pilihan satuan stok (harus sama dengan backend)
+const SATUAN_KAIN = [{ value: 'cm', label: 'cm' }];
+const SATUAN_BAHAN = [
+  { value: 'pcs', label: 'pcs' },
+  { value: 'cm', label: 'cm' },
+  { value: 'cone', label: 'cone' },
+];
 
 // ---- Model Produksi: /model-produksi ----
 const modelCols = [
@@ -21,12 +30,14 @@ export const ModelProduksi = () => (
 const kainCols = [
   { header: 'Nama Kain', key: 'nama_kain' },
   { header: 'Jenis', key: 'jenis' },
-  { header: 'Stok', key: 'stok' },
+  { header: 'Satuan', key: 'satuan' },
+  { header: 'Stok', render: (r) => angka(r.stok) },
 ];
 const kainFields = [
   { name: 'nama_kain', label: 'Nama kain', required: true },
   { name: 'jenis', label: 'Jenis kain', required: true },
-  { name: 'stok', label: 'Stok', type: 'number', min: 0, required: true },
+  { name: 'stok', label: 'Stok', type: 'number', min: 0, integer: true, required: true },
+  { name: 'satuan', label: 'Satuan', type: 'select', options: SATUAN_KAIN, default: 'cm', required: true },
 ];
 export const Kain = () => (
   <CrudPage
@@ -39,11 +50,13 @@ export const Kain = () => (
 // ---- Bahan Pendukung: /bahan-pendukung ----
 const bahanCols = [
   { header: 'Nama Bahan', key: 'nama_bahan' },
-  { header: 'Stok', key: 'stok' },
+  { header: 'Satuan', key: 'satuan' },
+  { header: 'Stok', render: (r) => angka(r.stok) },
 ];
 const bahanFields = [
   { name: 'nama_bahan', label: 'Nama bahan', required: true },
-  { name: 'stok', label: 'Stok', type: 'number', min: 0, required: true },
+  { name: 'stok', label: 'Stok', type: 'number', min: 0, integer: true, required: true },
+  { name: 'satuan', label: 'Satuan', type: 'select', options: SATUAN_BAHAN, required: true },
 ];
 export const BahanPendukung = () => (
   <CrudPage

@@ -3,6 +3,7 @@ const { makeCrud } = require('../utils/crud');
 const {
   cekJahit, cekHapusJahit, cekQc, cekUbahPotong, cekHapusPotong,
 } = require('../utils/validasiProduksi');
+const { sinkronDariPerubahanQc } = require('../utils/statusWO');
 
 const SELECT_WO = '*, work_order(id_wo, tanggal, status, model:model_produksi(nama_model))';
 
@@ -59,6 +60,7 @@ const hasilJahit = makeCrud({
 });
 
 // Catat / Update / Hapus Hasil QC (jumlah lolos dan reject)
+// DF-06: setiap perubahan QC menyinkronkan status work order (selesai bila total QC >= target)
 const hasilQc = makeCrud({
   table: 'hasil_qc',
   idCol: 'id_qc',
@@ -86,6 +88,7 @@ const hasilQc = makeCrud({
     }
     return cekQc(clean, id);
   },
+  afterChange: sinkronDariPerubahanQc,
 });
 
 module.exports = { hasilPotong, hasilJahit, hasilQc };

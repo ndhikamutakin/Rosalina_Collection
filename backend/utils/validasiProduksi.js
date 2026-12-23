@@ -80,14 +80,37 @@ const cekQc = aman(async (clean, id) => {
   return null;
 });
 
+// Hasil potong: tambah/ubah (DF-08, DF-09) + jaga hasil jahit yang sudah ada
 const cekUbahPotong = aman(async (clean, id) => {
-  if (!id) return null;
-  const lama = await ambil('hasil_potong', 'id_potong', id);
-  if (!lama) return null;
-  const jahit = await total('hasil_jahit', 'id_potong', id);
-  if (jahit === 0) return null;
-  if (clean.id_wo && clean.id_wo !== lama.id_wo) return 'Work order tidak bisa diganti, sudah ada hasil jahit';
-  if (clean.jumlah < lama.jumlah && clean.jumlah < jahit) return `Jumlah potong tidak boleh kurang dari ${jahit} pcs yang sudah dijahit`;
+  const lama = id ? await ambil('hasil_potong', 'id_potong', id) : null;
+  if (id && !lama) return null; // biar crud.js membalas 404
+  const baru = { ...lama, ...clean };
+
+  const wo = await ambil('work_order', 'id_wo', baru.id_wo);
+  if (!wo) return 'Work order tidak ditemukan';
+
+  // Kalau jumlah dinaikkan atau dipindah ke WO lain, WO harus masih berjalan dan tidak melebihi target
+  const naik = !lama || lama.id_wo !== baru.id_wo || baru.jumlah > lama.jumlah;
+  if (naik) {
+    if (String(wo.status).toLowerCase() === 'selesai') {
+      return 'Work order sudah selesai, tidak bisa menambah hasil potong';
+    }
+    const terpotong = await total('hasil_potong', 'id_wo', baru.id_wo, 'id_potong', id);
+    if (terpotong + baru.jumlah > wo.jumlah_produksi) {
+      return `Jumlah potong melebihi target work order (${wo.jumlah_produksi} pcs). Sisa yang bisa dipotong: ${Math.max(wo.jumlah_produksi - terpotong, 0)} pcs`;
+    }
+  }
+
+  // Jangan sampai potong lebih kecil dari yang sudah dijahit
+  if (lama) {
+    const jahit = await total('hasil_jahit', 'id_potong', id);
+    if (jahit > 0) {
+      if (baru.id_wo !== lama.id_wo) return 'Work order tidak bisa diganti, sudah ada hasil jahit';
+      if (baru.jumlah < lama.jumlah && baru.jumlah < jahit) {
+        return `Jumlah potong tidak boleh kurang dari ${jahit} pcs yang sudah dijahit`;
+      }
+    }
+  }
   return null;
 });
 
