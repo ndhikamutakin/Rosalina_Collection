@@ -24,7 +24,6 @@ create table if not exists kain (
   nama_kain  text not null,
   jenis      text,
   stok       integer not null default 0 check (stok >= 0),
-  satuan     text not null default 'cm' constraint kain_satuan_check check (satuan in ('cm')),
   created_at timestamptz not null default now()
 );
 
@@ -32,7 +31,6 @@ create table if not exists bahan_pendukung (
   id_bahan   bigint generated always as identity primary key,
   nama_bahan text not null,
   stok       integer not null default 0 check (stok >= 0),
-  satuan     text not null constraint bahan_pendukung_satuan_check check (satuan in ('pcs', 'cm', 'cone')),
   created_at timestamptz not null default now()
 );
 
@@ -53,22 +51,6 @@ create table if not exists work_order (
   id_tim           bigint references tim_produksi(id_karyawan),
   dibuat_oleh      bigint references users(id_user),
   created_at       timestamptz not null default now()
-);
-
--- Bahan yang dipakai work order: total (jumlah) = jumlah_per_pcs x jumlah_produksi.
--- jumlah_per_pcs boleh NULL hanya untuk data lama yang totalnya tidak habis dibagi target.
-create table if not exists pemakaian_bahan (
-  id_pemakaian   bigint generated always as identity primary key,
-  id_wo          bigint not null references work_order(id_wo) on delete cascade,
-  jenis_bahan    text not null check (jenis_bahan in ('kain', 'bahan_pendukung')),
-  id_kain        bigint references kain(id_kain),
-  id_bahan       bigint references bahan_pendukung(id_bahan),
-  jumlah_per_pcs integer check (jumlah_per_pcs is null or jumlah_per_pcs > 0),
-  jumlah         integer not null check (jumlah > 0),
-  check (
-    (jenis_bahan = 'kain' and id_kain is not null and id_bahan is null) or
-    (jenis_bahan = 'bahan_pendukung' and id_bahan is not null and id_kain is null)
-  )
 );
 
 create table if not exists hasil_potong (
@@ -116,7 +98,7 @@ create table if not exists pembelian_detail (
   id_kain      bigint references kain(id_kain),
   id_bahan     bigint references bahan_pendukung(id_bahan),
   jumlah       integer not null check (jumlah > 0),
-  harga_satuan numeric(16,4) not null check (harga_satuan >= 0), -- harga per satuan stok (kain: per cm)
+  harga_satuan numeric(14,2) not null check (harga_satuan >= 0),
   check (
     (jenis_bahan = 'kain' and id_kain is not null and id_bahan is null) or
     (jenis_bahan = 'bahan_pendukung' and id_bahan is not null and id_kain is null)
@@ -129,14 +111,6 @@ create index if not exists idx_potong_wo on hasil_potong(id_wo);
 create index if not exists idx_jahit_wo on hasil_jahit(id_wo);
 create index if not exists idx_qc_wo on hasil_qc(id_wo);
 create index if not exists idx_pembelian_tanggal on pembelian_bahan(tanggal);
-create index if not exists idx_pemakaian_wo on pemakaian_bahan(id_wo);
-
--- Riwayat migrasi data. Instalasi baru sudah memakai cm, jadi migrasi konversi meter -> cm ditandai selesai.
-create table if not exists riwayat_migrasi (
-  nama       text primary key,
-  dijalankan timestamptz not null default now()
-);
-insert into riwayat_migrasi (nama) values ('2026_12_18_satuan_kain_bahan') on conflict do nothing;
 
 -- Fungsi atomik untuk menambah/mengurangi stok (dipanggil backend saat pembelian bahan).
 -- Stok tidak boleh negatif: constraint check pada tabel akan menolak pengurangan berlebih.
@@ -177,5 +151,3 @@ alter table hasil_jahit enable row level security;
 alter table hasil_qc enable row level security;
 alter table pembelian_bahan enable row level security;
 alter table pembelian_detail enable row level security;
-alter table pemakaian_bahan enable row level security;
-alter table riwayat_migrasi enable row level security;
