@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://rosalina-collection-be.vercel.app/api/:path*"
+      "destination": "https://rosalinacollection-be.vercel.app/api/:path*"
     },
     {
       "source": "/(.*)",
