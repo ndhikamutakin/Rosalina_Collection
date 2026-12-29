@@ -179,3 +179,14 @@ alter table pembelian_bahan enable row level security;
 alter table pembelian_detail enable row level security;
 alter table pemakaian_bahan enable row level security;
 alter table riwayat_migrasi enable row level security;
+
+
+-- Aturan nama unik (sama dengan database asli)
+create unique index if not exists
+  model_produksi_nama_unik on model_produksi (lower(trim(nama_model)));
+create unique index if not exists
+  kain_nama_unik on kain (lower(trim(nama_kain)));
+create unique index if not exists
+  bahan_pendukung_nama_unik on bahan_pendukung (lower(trim(nama_bahan)));
+create unique index if not exists
+  tim_produksi_nama_jenis_unik on tim_produksi (lower(trim(nama_karyawan)), jenis_tim);
